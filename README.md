@@ -1,87 +1,156 @@
-# LLM Council
+# LLM Council (cursor-agent edition)
 
 ![llmcouncil](header.jpg)
 
-The idea of this repo is that instead of asking a question to your favorite LLM provider (e.g. OpenAI GPT 5.1, Google Gemini 3.0 Pro, Anthropic Claude Sonnet 4.5, xAI Grok 4, eg.c), you can group them into your "LLM Council". This repo is a simple, local web app that essentially looks like ChatGPT except it uses OpenRouter to send your query to multiple LLMs, it then asks them to review and rank each other's work, and finally a Chairman LLM produces the final response.
+> A fork of [karpathy/llm-council](https://github.com/karpathy/llm-council) that swaps the OpenRouter HTTP backend for the local `cursor-agent` CLI (no API key required) and adds a UI for managing the council members.
 
-In a bit more detail, here is what happens when you submit a query:
+Instead of asking one LLM, you ask a **panel** of them and let them critique each other's answers. This repo is a small local web app where:
 
-1. **Stage 1: First opinions**. The user query is given to all LLMs individually, and the responses are collected. The individual responses are shown in a "tab view", so that the user can inspect them all one by one.
-2. **Stage 2: Review**. Each individual LLM is given the responses of the other LLMs. Under the hood, the LLM identities are anonymized so that the LLM can't play favorites when judging their outputs. The LLM is asked to rank them in accuracy and insight.
-3. **Stage 3: Final response**. The designated Chairman of the LLM Council takes all of the model's responses and compiles them into a single final answer that is presented to the user.
+1. **Stage 1 — First opinions.** Your query goes to every council member in parallel. Their raw responses show up as tabs.
+2. **Stage 2 — Peer review.** Each member sees the other responses (anonymized as `Response A / B / C` so it can't play favorites) and ranks them by accuracy and insight.
+3. **Stage 3 — Final answer.** A designated **Chairman** model synthesizes everything into one coherent reply.
 
-## Vibe Code Alert
+## What's different from upstream
 
-This project was 99% vibe coded as a fun Saturday hack because I wanted to explore and evaluate a number of LLMs side by side in the process of [reading books together with LLMs](https://x.com/karpathy/status/1990577951671509438). It's nice and useful to see multiple responses side by side, and also the cross-opinions of all LLMs on each other's outputs. I'm not going to support it in any way, it's provided here as is for other people's inspiration and I don't intend to improve it. Code is ephemeral now and libraries are over, ask your LLM to change it in whatever way you like.
+| | upstream `karpathy/llm-council` | this fork |
+|---|---|---|
+| Model backend | OpenRouter HTTP API (needs API key + credits) | Local `cursor-agent -p` subprocess (uses your existing Cursor login) |
+| Configuring members | Edit `backend/config.py` and restart | UI form, persisted to `data/discussants.json` |
+| Per-member options | Just the model id | `name` / `role` / `model` / `description` (system prompt) / `mode` (ask/plan) / `timeout` / `enabled` / `env_vars` |
+| Available models | Whatever OpenRouter routes you to | 100+ ids from `cursor-agent --list-models` (GPT-5.x, Claude 4.6/4.7, Composer 2/2.5, Codex 5.x, …) |
+| Field design | n/a | Mirrors [slark](https://github.com/coppynight/slark)'s `Agent` schema |
+
+## Screenshots
+
+### Main view
+
+The home screen with the new **⚙ Discussants** entry point at the bottom of the sidebar:
+
+![welcome](docs/screenshots/01-welcome.png)
+
+### A council run, end to end
+
+Stage 1 (individual tabs) → Stage 2 (peer review with **de-anonymized** model names shown in bold for readability):
+
+![stage1+stage2](docs/screenshots/05-stage1.png)
+
+Each reviewer's full evaluation + the parsed `FINAL RANKING:`:
+
+![stage2 review](docs/screenshots/06-stage2-review.png)
+
+Aggregate rankings (avg position across all peer evaluations) + the Chairman's final synthesis:
+
+![aggregate + stage3](docs/screenshots/06-aggregate-and-stage3.png)
+
+While the run is in flight you see per-stage progress:
+
+![running](docs/screenshots/04-stage-loading.png)
+
+### Configuring the council (new in this fork)
+
+Click **⚙ Discussants** in the sidebar to manage who participates. Three tabs (Council / Chairman / Title) with per-row enabled toggle, Edit, Delete:
+
+![council tab](docs/screenshots/02-discussants-council.png)
+
+![chairman tab](docs/screenshots/02b-discussants-chairman.png)
+
+The Create/Edit form pulls the model dropdown from `cursor-agent --list-models`. `description` is injected as a system prompt; `mode=ask` keeps each discussant in read-only Q&A and stops it from poking at your filesystem. Advanced expands to per-discussant env vars:
+
+![form](docs/screenshots/03-discussant-form.png)
 
 ## Setup
 
-### 1. Install Dependencies
+### 1. Prerequisites
 
-The project uses [uv](https://docs.astral.sh/uv/) for project management.
+- Python ≥ 3.10 with [uv](https://docs.astral.sh/uv/)
+- Node.js ≥ 20 with npm
+- **Cursor CLI** installed and logged in:
 
-**Backend:**
-```bash
-uv sync
-```
+  ```bash
+  which cursor-agent          # should resolve
+  cursor-agent --version      # any recent version
+  cursor-agent login          # if not already
+  cursor-agent --list-models  # sanity-check that you can list models
+  ```
 
-**Frontend:**
-```bash
-cd frontend
-npm install
-cd ..
-```
+  No `OPENROUTER_API_KEY` needed. Inference cost is whatever your Cursor plan charges.
 
-### 2. Configure API Key
-
-Create a `.env` file in the project root:
+### 2. Install
 
 ```bash
-OPENROUTER_API_KEY=sk-or-v1-...
+uv sync                 # backend
+cd frontend && npm install && cd ..   # frontend
 ```
 
-Get your API key at [openrouter.ai](https://openrouter.ai/). Make sure to purchase the credits you need, or sign up for automatic top up.
+### 3. Run
 
-### 3. Configure Models (Optional)
-
-Edit `backend/config.py` to customize the council:
-
-```python
-COUNCIL_MODELS = [
-    "openai/gpt-5.1",
-    "google/gemini-3-pro-preview",
-    "anthropic/claude-sonnet-4.5",
-    "x-ai/grok-4",
-]
-
-CHAIRMAN_MODEL = "google/gemini-3-pro-preview"
-```
-
-## Running the Application
-
-**Option 1: Use the start script**
+Option A — one-shot:
 ```bash
 ./start.sh
 ```
 
-**Option 2: Run manually**
-
-Terminal 1 (Backend):
+Option B — manual, two terminals:
 ```bash
-uv run python -m backend.main
+# terminal 1
+uv run python -m backend.main          # FastAPI on :8001
+
+# terminal 2
+cd frontend && npm run dev             # Vite on :5173
 ```
 
-Terminal 2 (Frontend):
-```bash
-cd frontend
-npm run dev
+Open http://localhost:5173.
+
+On first launch the backend seeds `data/discussants.json` with a 3-vendor council (GPT-5.5 + Claude Sonnet 4.6 + Composer 2.5), a Chairman, and a Title generator. Tweak from the UI; changes hit disk immediately.
+
+## How it works
+
+```
+your prompt
+   │
+   ▼  asyncio.gather across enabled "council" discussants
+Stage 1 ── cursor-agent -p --mode ask --model <m> <prompt>   (parallel)
+   │
+   ▼  anonymize as Response A / B / C, build review prompt
+Stage 2 ── parallel review + "FINAL RANKING:" parsing
+   │
+   ▼  aggregate (avg rank position across reviewers)
+   │
+Stage 3 ── chairman discussant synthesizes from stage 1 + 2
+   │
+   ▼
+final answer + per-stage transcripts + rankings (returned via SSE)
 ```
 
-Then open http://localhost:5173 in your browser.
+Each `cursor-agent` invocation runs in an empty sandbox workspace (`/tmp/llm-council-sandbox`) with `--mode ask`, so the agent has no source tree to read and no shell to run — it degrades cleanly to a pure text Q&A LLM.
 
-## Tech Stack
+## Tech stack
 
-- **Backend:** FastAPI (Python 3.10+), async httpx, OpenRouter API
-- **Frontend:** React + Vite, react-markdown for rendering
-- **Storage:** JSON files in `data/conversations/`
-- **Package Management:** uv for Python, npm for JavaScript
+- **Backend:** FastAPI · async subprocess driver around `cursor-agent` (no HTTP client to anything external) · JSON storage
+- **Frontend:** React 19 + Vite · `react-markdown`
+- **Inference:** local `cursor-agent` CLI (stream-json output parsing inspired by [slark](https://github.com/coppynight/slark)'s `cursor-adapter`)
+- **Storage:** `data/conversations/` for chats, `data/discussants.json` for the council config — both git-ignored by default
+
+## Layout
+
+```
+backend/
+├── main.py              # FastAPI app + /api/discussants CRUD + /api/models
+├── cursor_agent.py      # cursor-agent subprocess driver + stream-json parser
+├── council.py           # 3-stage orchestration; reads discussants from the store
+├── discussants.py       # JSON store + seed defaults for the 3 roles
+├── storage.py           # conversation persistence
+└── config.py            # constants (DATA_DIR)
+
+frontend/src/components/
+├── ChatInterface.jsx + Stage1/2/3.jsx   # chat view
+├── Sidebar.jsx                          # conversations list + ⚙ Discussants entry
+└── DiscussantsModal.jsx                 # the new config UI
+```
+
+## Vibe code alert (from upstream, still applies)
+
+This started as karpathy's Saturday hack and this fork is in the same spirit — built fast, not lovingly engineered. It's provided as inspiration; bend it to your own needs rather than wait for support.
+
+## License
+
+MIT (inherited from upstream).
