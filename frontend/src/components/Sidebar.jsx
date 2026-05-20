@@ -1,4 +1,3 @@
-import { useState, useEffect } from 'react';
 import './Sidebar.css';
 
 export default function Sidebar({
@@ -6,6 +5,7 @@ export default function Sidebar({
   currentConversationId,
   onSelectConversation,
   onNewConversation,
+  onOpenDiscussants,
 }) {
   return (
     <div className="sidebar">
@@ -37,6 +37,13 @@ export default function Sidebar({
             </div>
           ))
         )}
+      </div>
+
+      <div className="sidebar-footer">
+        <button className="sidebar-action" onClick={onOpenDiscussants}>
+          <span className="sidebar-action-icon" aria-hidden>⚙</span>
+          Discussants
+        </button>
       </div>
     </div>
   );

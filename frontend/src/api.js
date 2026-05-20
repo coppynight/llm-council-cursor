@@ -112,4 +112,57 @@ export const api = {
       }
     }
   },
+
+  // ---------------------------------------------------------------------------
+  // Discussants
+  // ---------------------------------------------------------------------------
+
+  async listDiscussants() {
+    const response = await fetch(`${API_BASE}/api/discussants`);
+    if (!response.ok) throw new Error('Failed to list discussants');
+    return response.json();
+  },
+
+  async createDiscussant(payload) {
+    const response = await fetch(`${API_BASE}/api/discussants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.detail || 'Failed to create discussant');
+    }
+    return response.json();
+  },
+
+  async updateDiscussant(id, payload) {
+    const response = await fetch(`${API_BASE}/api/discussants/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.detail || 'Failed to update discussant');
+    }
+    return response.json();
+  },
+
+  async deleteDiscussant(id) {
+    const response = await fetch(`${API_BASE}/api/discussants/${id}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) throw new Error('Failed to delete discussant');
+    return response.json();
+  },
+
+  async listModels({ refresh = false } = {}) {
+    const url = new URL(`${API_BASE}/api/models`);
+    if (refresh) url.searchParams.set('refresh', 'true');
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Failed to list models');
+    const data = await response.json();
+    return data.models || [];
+  },
 };

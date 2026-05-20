@@ -1,61 +1,122 @@
 """3-stage LLM Council orchestration."""
 
-from typing import List, Dict, Any, Tuple
-from .openrouter import query_models_parallel, query_model
-from .config import COUNCIL_MODELS, CHAIRMAN_MODEL
+from typing import List, Dict, Any, Tuple, Optional
 
+from . import discussants as discussants_store
+from .cursor_agent import query_discussants_parallel, query_model
+
+
+# -----------------------------------------------------------------------------
+# Discussant resolution
+# -----------------------------------------------------------------------------
+
+# Hard fallback if the user disabled or deleted every discussant in a role.
+# Keeps the app usable even when the store is in a degenerate state.
+_FALLBACK_COUNCIL = [{
+    "id": "fallback-composer",
+    "name": "Composer 2.5 (fallback)",
+    "role": "council",
+    "model": "composer-2.5-fast",
+    "description": "",
+    "mode": "ask",
+    "timeout": 120,
+    "enabled": True,
+    "env_vars": {},
+}]
+_FALLBACK_CHAIRMAN = {
+    "id": "fallback-chairman",
+    "name": "Chairman (fallback)",
+    "role": "chairman",
+    "model": "composer-2.5-fast",
+    "description": "Synthesize the council's responses into one final answer.",
+    "mode": "ask",
+    "timeout": 180,
+    "enabled": True,
+    "env_vars": {},
+}
+_FALLBACK_TITLE = {
+    "id": "fallback-title",
+    "name": "Title (fallback)",
+    "role": "title",
+    "model": "composer-2.5-fast",
+    "description": "",
+    "mode": "ask",
+    "timeout": 60,
+    "enabled": True,
+    "env_vars": {},
+}
+
+
+def _council_members() -> List[Dict[str, Any]]:
+    enabled = discussants_store.list_enabled_by_role("council")
+    return enabled if enabled else _FALLBACK_COUNCIL
+
+
+def _chairman() -> Dict[str, Any]:
+    enabled = discussants_store.list_enabled_by_role("chairman")
+    return enabled[0] if enabled else _FALLBACK_CHAIRMAN
+
+
+def _title_generator() -> Dict[str, Any]:
+    enabled = discussants_store.list_enabled_by_role("title")
+    return enabled[0] if enabled else _FALLBACK_TITLE
+
+
+def _display_name(d: Dict[str, Any]) -> str:
+    """Single key used everywhere in stage outputs and ranking maps.
+
+    We use `name` (the user-facing label) rather than the model id because
+    two discussants are allowed to share the same model id but must have
+    distinct names. The frontend already renders this as bold text.
+    """
+    return d.get("name") or d.get("model") or d.get("id") or "Unknown"
+
+
+# -----------------------------------------------------------------------------
+# Stage 1
+# -----------------------------------------------------------------------------
 
 async def stage1_collect_responses(user_query: str) -> List[Dict[str, Any]]:
-    """
-    Stage 1: Collect individual responses from all council models.
-
-    Args:
-        user_query: The user's question
-
-    Returns:
-        List of dicts with 'model' and 'response' keys
-    """
+    """Collect individual responses from every enabled council member."""
+    members = _council_members()
     messages = [{"role": "user", "content": user_query}]
 
-    # Query all models in parallel
-    responses = await query_models_parallel(COUNCIL_MODELS, messages)
+    pairs = await query_discussants_parallel(members, messages)
 
-    # Format results
-    stage1_results = []
-    for model, response in responses.items():
-        if response is not None:  # Only include successful responses
-            stage1_results.append({
-                "model": model,
-                "response": response.get('content', '')
-            })
+    stage1_results: List[Dict[str, Any]] = []
+    for pair in pairs:
+        d = pair["discussant"]
+        resp = pair["response"]
+        if resp is None:
+            continue
+        stage1_results.append({
+            "model": _display_name(d),
+            "model_id": d.get("model"),
+            "discussant_id": d.get("id"),
+            "response": resp.get("content", ""),
+        })
 
     return stage1_results
 
 
+# -----------------------------------------------------------------------------
+# Stage 2
+# -----------------------------------------------------------------------------
+
 async def stage2_collect_rankings(
     user_query: str,
-    stage1_results: List[Dict[str, Any]]
+    stage1_results: List[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
-    """
-    Stage 2: Each model ranks the anonymized responses.
+    """Each enabled council member reviews + ranks the anonymized responses."""
+    members = _council_members()
 
-    Args:
-        user_query: The original user query
-        stage1_results: Results from Stage 1
+    labels = [chr(65 + i) for i in range(len(stage1_results))]
 
-    Returns:
-        Tuple of (rankings list, label_to_model mapping)
-    """
-    # Create anonymized labels for responses (Response A, Response B, etc.)
-    labels = [chr(65 + i) for i in range(len(stage1_results))]  # A, B, C, ...
-
-    # Create mapping from label to model name
-    label_to_model = {
-        f"Response {label}": result['model']
+    label_to_model: Dict[str, str] = {
+        f"Response {label}": result["model"]
         for label, result in zip(labels, stage1_results)
     }
 
-    # Build the ranking prompt
     responses_text = "\n\n".join([
         f"Response {label}:\n{result['response']}"
         for label, result in zip(labels, stage1_results)
@@ -93,50 +154,46 @@ FINAL RANKING:
 Now provide your evaluation and ranking:"""
 
     messages = [{"role": "user", "content": ranking_prompt}]
+    pairs = await query_discussants_parallel(members, messages)
 
-    # Get rankings from all council models in parallel
-    responses = await query_models_parallel(COUNCIL_MODELS, messages)
-
-    # Format results
-    stage2_results = []
-    for model, response in responses.items():
-        if response is not None:
-            full_text = response.get('content', '')
-            parsed = parse_ranking_from_text(full_text)
-            stage2_results.append({
-                "model": model,
-                "ranking": full_text,
-                "parsed_ranking": parsed
-            })
+    stage2_results: List[Dict[str, Any]] = []
+    for pair in pairs:
+        d = pair["discussant"]
+        resp = pair["response"]
+        if resp is None:
+            continue
+        full_text = resp.get("content", "")
+        parsed = parse_ranking_from_text(full_text)
+        stage2_results.append({
+            "model": _display_name(d),
+            "model_id": d.get("model"),
+            "discussant_id": d.get("id"),
+            "ranking": full_text,
+            "parsed_ranking": parsed,
+        })
 
     return stage2_results, label_to_model
 
 
+# -----------------------------------------------------------------------------
+# Stage 3
+# -----------------------------------------------------------------------------
+
 async def stage3_synthesize_final(
     user_query: str,
     stage1_results: List[Dict[str, Any]],
-    stage2_results: List[Dict[str, Any]]
+    stage2_results: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """
-    Stage 3: Chairman synthesizes final response.
+    """Chairman synthesizes the final answer from Stage 1 + Stage 2 inputs."""
+    chairman = _chairman()
 
-    Args:
-        user_query: The original user query
-        stage1_results: Individual model responses from Stage 1
-        stage2_results: Rankings from Stage 2
-
-    Returns:
-        Dict with 'model' and 'response' keys
-    """
-    # Build comprehensive context for chairman
     stage1_text = "\n\n".join([
-        f"Model: {result['model']}\nResponse: {result['response']}"
-        for result in stage1_results
+        f"Model: {r['model']}\nResponse: {r['response']}"
+        for r in stage1_results
     ])
-
     stage2_text = "\n\n".join([
-        f"Model: {result['model']}\nRanking: {result['ranking']}"
-        for result in stage2_results
+        f"Model: {r['model']}\nRanking: {r['ranking']}"
+        for r in stage2_results
     ])
 
     chairman_prompt = f"""You are the Chairman of an LLM Council. Multiple AI models have provided responses to a user's question, and then ranked each other's responses.
@@ -158,87 +215,69 @@ Provide a clear, well-reasoned final answer that represents the council's collec
 
     messages = [{"role": "user", "content": chairman_prompt}]
 
-    # Query the chairman model
-    response = await query_model(CHAIRMAN_MODEL, messages)
+    response = await query_model(
+        model=chairman.get("model", ""),
+        messages=messages,
+        timeout=float(chairman.get("timeout", 240)),
+        mode=chairman.get("mode", "ask"),
+        env_vars=chairman.get("env_vars") or {},
+        system=chairman.get("description") or None,
+    )
 
     if response is None:
-        # Fallback if chairman fails
         return {
-            "model": CHAIRMAN_MODEL,
-            "response": "Error: Unable to generate final synthesis."
+            "model": _display_name(chairman),
+            "model_id": chairman.get("model"),
+            "discussant_id": chairman.get("id"),
+            "response": "Error: Unable to generate final synthesis.",
         }
 
     return {
-        "model": CHAIRMAN_MODEL,
-        "response": response.get('content', '')
+        "model": _display_name(chairman),
+        "model_id": chairman.get("model"),
+        "discussant_id": chairman.get("id"),
+        "response": response.get("content", ""),
     }
 
 
+# -----------------------------------------------------------------------------
+# Helpers
+# -----------------------------------------------------------------------------
+
 def parse_ranking_from_text(ranking_text: str) -> List[str]:
-    """
-    Parse the FINAL RANKING section from the model's response.
-
-    Args:
-        ranking_text: The full text response from the model
-
-    Returns:
-        List of response labels in ranked order
-    """
+    """Parse the FINAL RANKING section from the model's response."""
     import re
 
-    # Look for "FINAL RANKING:" section
     if "FINAL RANKING:" in ranking_text:
-        # Extract everything after "FINAL RANKING:"
         parts = ranking_text.split("FINAL RANKING:")
         if len(parts) >= 2:
             ranking_section = parts[1]
-            # Try to extract numbered list format (e.g., "1. Response A")
-            # This pattern looks for: number, period, optional space, "Response X"
             numbered_matches = re.findall(r'\d+\.\s*Response [A-Z]', ranking_section)
             if numbered_matches:
-                # Extract just the "Response X" part
                 return [re.search(r'Response [A-Z]', m).group() for m in numbered_matches]
-
-            # Fallback: Extract all "Response X" patterns in order
             matches = re.findall(r'Response [A-Z]', ranking_section)
             return matches
 
-    # Fallback: try to find any "Response X" patterns in order
     matches = re.findall(r'Response [A-Z]', ranking_text)
     return matches
 
 
 def calculate_aggregate_rankings(
     stage2_results: List[Dict[str, Any]],
-    label_to_model: Dict[str, str]
+    label_to_model: Dict[str, str],
 ) -> List[Dict[str, Any]]:
-    """
-    Calculate aggregate rankings across all models.
-
-    Args:
-        stage2_results: Rankings from each model
-        label_to_model: Mapping from anonymous labels to model names
-
-    Returns:
-        List of dicts with model name and average rank, sorted best to worst
-    """
+    """Average each model's rank position across all peer evaluations."""
     from collections import defaultdict
 
-    # Track positions for each model
     model_positions = defaultdict(list)
 
     for ranking in stage2_results:
-        ranking_text = ranking['ranking']
-
-        # Parse the ranking from the structured format
-        parsed_ranking = parse_ranking_from_text(ranking_text)
-
+        parsed_ranking = parse_ranking_from_text(ranking["ranking"])
         for position, label in enumerate(parsed_ranking, start=1):
             if label in label_to_model:
                 model_name = label_to_model[label]
                 model_positions[model_name].append(position)
 
-    # Calculate average position for each model
     aggregate = []
     for model, positions in model_positions.items():
         if positions:
@@ -246,90 +285,68 @@ def calculate_aggregate_rankings(
             aggregate.append({
                 "model": model,
                 "average_rank": round(avg_rank, 2),
-                "rankings_count": len(positions)
+                "rankings_count": len(positions),
             })
 
-    # Sort by average rank (lower is better)
-    aggregate.sort(key=lambda x: x['average_rank'])
-
+    aggregate.sort(key=lambda x: x["average_rank"])
     return aggregate
 
 
 async def generate_conversation_title(user_query: str) -> str:
-    """
-    Generate a short title for a conversation based on the first user message.
+    """Use the title discussant to generate a 3-5 word conversation title."""
+    title_d = _title_generator()
 
-    Args:
-        user_query: The first user message
+    title_prompt = f"""Write a very short title (3-5 words maximum) that summarizes the question below.
 
-    Returns:
-        A short title (3-5 words)
-    """
-    title_prompt = f"""Generate a very short title (3-5 words maximum) that summarizes the following question.
-The title should be concise and descriptive. Do not use quotes or punctuation in the title.
+Rules:
+- Output ONLY the title text, nothing else
+- No quotes, no punctuation, no markdown formatting (no **bold**, no prefixes like "Title:")
+- Use the same language as the question
 
-Question: {user_query}
+Question: {user_query}"""
 
-Title:"""
-
-    messages = [{"role": "user", "content": title_prompt}]
-
-    # Use gemini-2.5-flash for title generation (fast and cheap)
-    response = await query_model("google/gemini-2.5-flash", messages, timeout=30.0)
+    response = await query_model(
+        model=title_d.get("model", ""),
+        messages=[{"role": "user", "content": title_prompt}],
+        timeout=float(title_d.get("timeout", 60)),
+        mode=title_d.get("mode", "ask"),
+        env_vars=title_d.get("env_vars") or {},
+        system=title_d.get("description") or None,
+    )
 
     if response is None:
-        # Fallback to a generic title
         return "New Conversation"
 
-    title = response.get('content', 'New Conversation').strip()
+    title = response.get("content", "New Conversation").strip()
 
-    # Clean up the title - remove quotes, limit length
-    title = title.strip('"\'')
+    import re
+    title = re.sub(r'^\*\*([^*]+)\*\*\s*:?\s*', r'\1 ', title)
+    title = re.sub(r'^(?:title|标题)\s*[:：]\s*', '', title, flags=re.IGNORECASE)
+    title = title.strip().strip('"\'').strip()
 
-    # Truncate if too long
     if len(title) > 50:
         title = title[:47] + "..."
 
-    return title
+    return title or "New Conversation"
 
 
 async def run_full_council(user_query: str) -> Tuple[List, List, Dict, Dict]:
-    """
-    Run the complete 3-stage council process.
-
-    Args:
-        user_query: The user's question
-
-    Returns:
-        Tuple of (stage1_results, stage2_results, stage3_result, metadata)
-    """
-    # Stage 1: Collect individual responses
+    """Run the complete 3-stage council process."""
     stage1_results = await stage1_collect_responses(user_query)
 
-    # If no models responded successfully, return error
     if not stage1_results:
         return [], [], {
             "model": "error",
-            "response": "All models failed to respond. Please try again."
+            "response": "All models failed to respond. Please try again.",
         }, {}
 
-    # Stage 2: Collect rankings
     stage2_results, label_to_model = await stage2_collect_rankings(user_query, stage1_results)
-
-    # Calculate aggregate rankings
     aggregate_rankings = calculate_aggregate_rankings(stage2_results, label_to_model)
+    stage3_result = await stage3_synthesize_final(user_query, stage1_results, stage2_results)
 
-    # Stage 3: Synthesize final answer
-    stage3_result = await stage3_synthesize_final(
-        user_query,
-        stage1_results,
-        stage2_results
-    )
-
-    # Prepare metadata
     metadata = {
         "label_to_model": label_to_model,
-        "aggregate_rankings": aggregate_rankings
+        "aggregate_rankings": aggregate_rankings,
     }
 
     return stage1_results, stage2_results, stage3_result, metadata

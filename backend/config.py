@@ -1,26 +1,28 @@
-"""Configuration for the LLM Council."""
+"""Configuration for the LLM Council.
 
-import os
-from dotenv import load_dotenv
+This build uses the local `cursor-agent` CLI as the model backend, so no
+OpenRouter / OpenAI API key is required. You only need:
 
-load_dotenv()
+    1. Cursor CLI installed and on PATH (`which cursor-agent`)
+    2. Logged in via `cursor-agent login`
 
-# OpenRouter API key
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+Model IDs come from `cursor-agent --list-models`.
+"""
 
-# Council members - list of OpenRouter model identifiers
+# Council members - run in parallel for Stage 1 and Stage 2.
+# Picked across vendors so peer review actually sees different perspectives.
 COUNCIL_MODELS = [
-    "openai/gpt-5.1",
-    "google/gemini-3-pro-preview",
-    "anthropic/claude-sonnet-4.5",
-    "x-ai/grok-4",
+    "gpt-5.5-medium",            # OpenAI GPT-5.5
+    "claude-4.6-sonnet-medium",  # Anthropic Claude Sonnet 4.6
+    "composer-2.5",              # Cursor Composer 2.5
 ]
 
-# Chairman model - synthesizes final response
-CHAIRMAN_MODEL = "google/gemini-3-pro-preview"
+# Chairman model - synthesizes the final answer in Stage 3.
+CHAIRMAN_MODEL = "gpt-5.5-medium"
 
-# OpenRouter API endpoint
-OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
+# Title model - generates a short conversation title from the first message.
+# Should be fast and cheap; correctness barely matters.
+TITLE_MODEL = "composer-2.5-fast"
 
-# Data directory for conversation storage
+# Data directory for conversation storage.
 DATA_DIR = "data/conversations"

@@ -76,3 +76,36 @@
   color: #999;
   font-size: 12px;
 }
+
+.sidebar-footer {
+  border-top: 1px solid #e0e0e0;
+  padding: 10px;
+  background: #f8f8f8;
+}
+
+.sidebar-action {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #4b5563;
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.sidebar-action:hover {
+  background: #fff;
+  border-color: #e0e0e0;
+  color: #1f2937;
+}
+
+.sidebar-action-icon {
+  font-size: 15px;
+  line-height: 1;
+}

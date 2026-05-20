@@ -3,13 +3,15 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from typing import List, Dict, Any
+from pydantic import BaseModel, Field
+from typing import List, Dict, Any, Optional
 import uuid
 import json
 import asyncio
 
 from . import storage
+from . import discussants as discussants_store
+from .cursor_agent import list_available_models
 from .council import run_full_council, generate_conversation_title, stage1_collect_responses, stage2_collect_rankings, stage3_synthesize_final, calculate_aggregate_rankings
 
 app = FastAPI(title="LLM Council API")
@@ -54,6 +56,66 @@ class Conversation(BaseModel):
 async def root():
     """Health check endpoint."""
     return {"status": "ok", "service": "LLM Council API"}
+
+
+# -----------------------------------------------------------------------------
+# Discussants (council members / chairman / title generator)
+# -----------------------------------------------------------------------------
+
+class DiscussantPayload(BaseModel):
+    """Body schema for create/update. All fields optional on update."""
+    name: Optional[str] = None
+    role: Optional[str] = Field(None, description="council | chairman | title")
+    model: Optional[str] = None
+    description: Optional[str] = ""
+    mode: Optional[str] = Field("ask", description="ask | plan | default")
+    timeout: Optional[int] = 180
+    enabled: Optional[bool] = True
+    env_vars: Optional[Dict[str, str]] = None
+
+
+@app.get("/api/discussants")
+async def list_discussants():
+    """Return all discussants. Seeds defaults on first call."""
+    return discussants_store.list_all()
+
+
+@app.post("/api/discussants")
+async def create_discussant(payload: DiscussantPayload):
+    """Create a new discussant. `name`, `role`, and `model` are required."""
+    if not payload.name or not payload.name.strip():
+        raise HTTPException(status_code=400, detail="name is required")
+    if payload.role not in ("council", "chairman", "title"):
+        raise HTTPException(status_code=400, detail="role must be council|chairman|title")
+    if not payload.model or not payload.model.strip():
+        raise HTTPException(status_code=400, detail="model is required")
+    return discussants_store.create(payload.model_dump(exclude_unset=False))
+
+
+@app.put("/api/discussants/{discussant_id}")
+async def update_discussant(discussant_id: str, payload: DiscussantPayload):
+    """Patch an existing discussant. Unset fields are preserved."""
+    updated = discussants_store.update(
+        discussant_id,
+        payload.model_dump(exclude_unset=True),
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="discussant not found")
+    return updated
+
+
+@app.delete("/api/discussants/{discussant_id}")
+async def delete_discussant(discussant_id: str):
+    if not discussants_store.delete(discussant_id):
+        raise HTTPException(status_code=404, detail="discussant not found")
+    return {"status": "ok"}
+
+
+@app.get("/api/models")
+async def list_models(refresh: bool = False):
+    """Return cursor-agent's available model ids. Cached for 10 minutes."""
+    models = list_available_models(force_refresh=refresh)
+    return {"models": models}
 
 
 @app.get("/api/conversations", response_model=List[ConversationMetadata])
